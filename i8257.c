@@ -422,11 +422,9 @@ int i8257_dma_read_memory(IsaDma *obj, int nchan, void *buf, int pos,
                 p[i] = d->phys_mem[a];
         }
     } else {
-        for (hwaddr i = 0;
-             addr + pos + i < d->phys_mem_size && i < len;
-             i++) {
-            p[i] = d->phys_mem[addr + pos + i];
-        }
+        hwaddr a = addr + pos;
+        if (a < d->phys_mem_size)
+            memcpy(p, d->phys_mem + a, MIN((hwaddr) len, d->phys_mem_size - a));
         //cpu_physical_memory_read (addr + pos, buf, len);
     }
 
