@@ -1314,7 +1314,7 @@ static inline void clear_segs(CPUI386 *cpu)
 #define EbIb(...) EI_helper(8, , __VA_ARGS__)
 #define EvIv(...) if (opsz16) { EI_helper(16, w, __VA_ARGS__) } else { EI_helper(32, d, __VA_ARGS__) }
 
-#define EIb_helper(BT, BIT, SUFFIX, rwm, INST) \
+#define EIb_helper(BIT, SUFFIX, rwm, INST) \
 	TRY(fetch8(cpu, &modrm)); \
 	int mod = modrm >> 6; \
 	int rm = modrm & 7; \
@@ -1328,13 +1328,11 @@ static inline void clear_segs(CPUI386 *cpu)
 		TRY(modsib(cpu, adsz16, mod, rm, &addr, &curr_seg)); \
 		TRY(fetch8(cpu, &imm8)); \
 		imm ## BIT = (s ## BIT) ((s8) imm8); \
-		if (BT) addr += imm ## BIT / BIT * (BIT / 8); \
 		TRY(translate ## BIT(cpu, &meml, rwm, curr_seg, addr)); \
 		INST ## SUFFIX(&meml, imm ## BIT, laddr ## BIT, saddr ## BIT, limm, 0) \
 	}
 
-#define EvIb(...) if (opsz16) { EIb_helper(false, 16, w, __VA_ARGS__) } else { EIb_helper(false, 32, d, __VA_ARGS__) }
-#define BTEvIb(...) if (opsz16) { EIb_helper(true, 16, w, __VA_ARGS__) } else { EIb_helper(true, 32, d, __VA_ARGS__) }
+#define EvIb(...) if (opsz16) { EIb_helper(16, w, __VA_ARGS__) } else { EIb_helper(32, d, __VA_ARGS__) }
 
 #define E1_helper(BIT, SUFFIX, rwm, INST) \
 	TRY(fetch8(cpu, &modrm)); \

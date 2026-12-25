@@ -396,10 +396,10 @@ IG7(C(0x06), Ew, 1, LMSW)
 #endif
 
 #ifdef IG8
-IG8(C(0x04), BTEvIb, 1, BT)
-IG8(C(0x05), BTEvIb, 3, BTS)
-IG8(C(0x06), BTEvIb, 3, BTR)
-IG8(C(0x07), BTEvIb, 3, BTC)
+IG8(C(0x04), EvIb, 1, BT)
+IG8(C(0x05), EvIb, 3, BTS)
+IG8(C(0x06), EvIb, 3, BTR)
+IG8(C(0x07), EvIb, 3, BTC)
 #endif
 
 #ifdef I2
