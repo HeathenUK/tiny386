@@ -3780,6 +3780,7 @@ static bool verrw_helper(CPUI386 *cpu, int sel, int wr, int *zf)
 	u32 dst = ((src & 0xff) << 24) | (((src >> 8) & 0xff) << 16) | (((src >> 16) & 0xff) << 8) | ((src >> 24) & 0xff); \
 	sa(a, dst);
 
+#define INVD()
 #define WBINVD()
 
 // 586 and later...
