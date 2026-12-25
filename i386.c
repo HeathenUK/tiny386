@@ -1140,6 +1140,20 @@ static bool read_desc(CPUI386 *cpu, int sel, uword *w1, uword *w2)
 	return true;
 }
 
+/* the CPU sets a code or data descriptor's accessed bit before it loads the segment. A 486 and later write it only when it
+ * is clear, as a supervisor's access: with CR0.WP set, a read-only page faults, so callers do this ahead of their changes */
+static bool set_accessed(CPUI386 *cpu, int sel, uword w2)
+{
+	OptAddr meml;
+	if (likely((w2 & 0x1100) != 0x1000)) return true;
+	uword base = sel & 0x4 ? cpu->seg[SEG_LDT].base : cpu->gdt.base;
+	TRY(translate_laddr(cpu, &meml, 3, base + (sel & 0xfff8) + 5, 1, 0));
+	store8(cpu, &meml, (w2 >> 8) | 1);
+	return true;
+}
+
+static bool set_seg_desc(CPUI386 *cpu, int seg, int sel, uword w1, uword w2);
+
 static bool set_seg(CPUI386 *cpu, int seg, int sel)
 {
 	sel = sel & 0xffff;
@@ -1170,8 +1184,12 @@ static bool set_seg(CPUI386 *cpu, int seg, int sel)
 		return true;
 	}
 	TRY(read_desc(cpu, sel, &w1, &w2));
+	return set_seg_desc(cpu, seg, sel, w1, w2);
+}
 
-	// TODO: various permission checks
+static bool set_seg_desc(CPUI386 *cpu, int seg, int sel, uword w1, uword w2)
+{
+	// only what every caller needs: load_seg and the far transfers check the rest first
 	bool s = (w2 >> 12) & 1;
 	bool p = (w2 >> 15) & 1;
 	if (sel & ~0x3) {
@@ -1209,6 +1227,39 @@ static bool set_seg(CPUI386 *cpu, int seg, int sel)
 	}
 	I386_ON_SEG(cpu, seg);
 	return true;
+}
+
+/* the program's own loads: MOV, POP, LDS, LES, LFS, LGS and LSS */
+static bool load_seg(CPUI386 *cpu, int seg, int sel)
+{
+	sel &= 0xffff;
+	if (!(cpu->cr0 & 1) || (cpu->flags & VM) || !(sel & ~0x3))
+		return set_seg(cpu, seg, sel);
+	uword w1, w2;
+	TRY(read_desc(cpu, sel, &w1, &w2));
+	bool code = (w2 >> 11) & 1, conforming = (w2 >> 10) & 1, rw = (w2 >> 9) & 1;
+	int dpl = (w2 >> 13) & 3, rpl = sel & 3;
+	bool ok = (w2 >> 12) & 1;
+	if (seg == SEG_SS)
+		ok = ok && !code && rw && rpl == cpu->cpl && dpl == cpu->cpl;
+	else
+		ok = ok && (!code || rw) && ((code && conforming) || (dpl >= cpu->cpl && dpl >= rpl));
+	if (!ok) THROW(EX_GP, sel & ~0x3);
+	if (!((w2 >> 15) & 1)) THROW(seg == SEG_SS ? EX_SS : EX_NP, sel & ~0x3);
+	TRY(set_accessed(cpu, sel, w2));
+	return set_seg_desc(cpu, seg, sel, w1, w2 | 0x100);
+}
+
+static bool load_ldt(CPUI386 *cpu, int sel)
+{
+	sel &= 0xffff;
+	if (sel & ~0x3) {
+		uword w2;
+		if (sel & 0x4) THROW(EX_GP, sel & ~0x3);
+		TRY(read_desc(cpu, sel, NULL, &w2));
+		if (((w2 >> 8) & 0x1f) != 2) THROW(EX_GP, sel & ~0x3);
+	}
+	return set_seg(cpu, SEG_LDT, sel);	/* #NP comes from there */
 }
 
 static inline void clear_segs(CPUI386 *cpu)
@@ -2261,7 +2312,7 @@ noinline void IRAM_ATTR try_jcc8(CPUI386 *cpu)
 #define MOVSeg(a, b, la, sa, lb, sb) \
 	if (a == SEG_CS) THROW0(EX_UD); \
 	if (a == SEG_SS) stepcount++; \
-	TRY(set_seg(cpu, a, lb(b)));
+	TRY(load_seg(cpu, a, lb(b)));
 #define MOVZXdb(a, b, la, sa, lb, sb) sa(a, lb(b));
 #define MOVZXwb(a, b, la, sa, lb, sb) sa(a, lb(b));
 #define MOVZXww(a, b, la, sa, lb, sb) sa(a, lb(b));
@@ -2599,12 +2650,12 @@ static bool call_isr(CPUI386 *cpu, int no, bool pusherr, int ext);
 	if (opsz16) { \
 		uword sp = lreg32(4); \
 		TRY(translate16(cpu, &meml, 1, SEG_SS, sp & sp_mask)); \
-		TRY(set_seg(cpu, seg, laddr16(&meml))); \
+		TRY(load_seg(cpu, seg, laddr16(&meml))); \
 		set_sp(sp + 2, sp_mask); \
 	} else { \
 		uword sp = lreg32(4); \
 		TRY(translate16(cpu, &meml, 1, SEG_SS, sp & sp_mask)); \
-		TRY(set_seg(cpu, seg, laddr16(&meml))); \
+		TRY(load_seg(cpu, seg, laddr16(&meml))); \
 		set_sp(sp + 4, sp_mask); \
 	}
 #define POP_ES() POPSeg(SEG_ES)
@@ -3349,7 +3400,7 @@ static bool enter_helper(CPUI386 *cpu, bool opsz16, uword sp_mask,
 
 #define LLDT(a, la, sa) \
 	if (cpu->cpl != 0) THROW(EX_GP, 0); \
-	TRY(set_seg(cpu, SEG_LDT, la(a)));
+	TRY(load_ldt(cpu, la(a)));
 
 #define SLDT(a, la, sa) \
 	sa(a, cpu->seg[SEG_LDT].sel);
@@ -3393,7 +3444,7 @@ noinline static bool __LSEGd_helper(CPUI386 *cpu, int adsz16, int seg, int reg, 
 	TRY(translate16(cpu, &meml2, 1, curr_seg, addr + 4)); \
 	u32 r = load32(cpu, &meml1); \
 	u32 s = load16(cpu, &meml2); \
-	TRY(set_seg(cpu, seg, s)); \
+	TRY(load_seg(cpu, seg, s)); \
 	sreg32(reg, r);
 	return true;
 }
@@ -3406,7 +3457,7 @@ noinline static bool __LSEGw_helper(CPUI386 *cpu, int adsz16, int seg, int reg, 
 	TRY(translate16(cpu, &meml2, 1, curr_seg, addr + 2)); \
 	u32 r = load16(cpu, &meml1); \
 	u32 s = load16(cpu, &meml2); \
-	TRY(set_seg(cpu, seg, s)); \
+	TRY(load_seg(cpu, seg, s)); \
 	sreg16(reg, r);
 	return true;
 }
@@ -4380,6 +4431,7 @@ static bool task_seg(CPUI386 *cpu, int seg, int sel, int pl, int ext)
 		ok = s && (!code || rw) && ((code && conforming) || (dpl >= pl && dpl >= rpl));
 	if (!ok) THROW(EX_TS, err);
 	if (!((w2 >> 15) & 1)) THROW(seg == SEG_SS ? EX_SS : EX_NP, err);
+	TRY(set_accessed(cpu, sel, w2));
 	return set_seg(cpu, seg, sel);
 }
 
@@ -4535,6 +4587,7 @@ static bool tss_stack(CPUI386 *cpu, int pl, int ext, uword *sp, int *ss)
 	if (((w2 >> 9) & 0xd) != 0x9 || ((w2 >> 13) & 3) != pl || (sel & 3) != pl)
 		THROW(EX_TS, (sel & ~0x3) | ext);
 	if (!((w2 >> 15) & 1)) THROW(EX_SS, (sel & ~0x3) | ext);
+	TRY(set_accessed(cpu, sel, w2));
 	*ss = sel;
 	return true;
 }
@@ -4600,6 +4653,7 @@ static bool pmcall(CPUI386 *cpu, bool opsz16, uword addr, int sel, bool isjmp)
 			sel = (sel & 0xfffc) | cpu->cpl;
 		}
 		if (!p) THROW(EX_NP, sel & ~0x3);
+		TRY(set_accessed(cpu, sel, w2));
 
 		if (!isjmp) {
 			OptAddr meml1, meml2;
@@ -4663,6 +4717,7 @@ static bool pmcall(CPUI386 *cpu, bool opsz16, uword addr, int sel, bool isjmp)
 		if (newdpl > cpu->cpl || (isjmp && !conforming && newdpl != cpu->cpl))
 			THROW(EX_GP, newcs & ~0x3);
 		if (!newp) THROW(EX_NP, newcs & ~0x3);
+		TRY(set_accessed(cpu, newcs, neww2));
 
 		bool gate16 = (gt == 4);
 		if (gate16) newip &= 0xffff;
@@ -4797,6 +4852,7 @@ static int __call_isr_check_cs(CPUI386 *cpu, int sel, int ext, int *csdpl)
 		THROW(EX_GP, (sel & ~0x3) | ext);
 
 	if (!p) THROW(EX_NP, (sel & ~0x3) | ext);
+	TRY(set_accessed(cpu, sel, w2));
 
 	if (!conforming && dpl < cpu->cpl) {
 		if (!(cpu->flags & VM)) {
@@ -5104,7 +5160,7 @@ static bool __pmiret_check_cs_same(CPUI386 *cpu, int sel)
 //		dolog("__pmiret_check_cs_same: seg not present %04x\n", sel);
 		THROW(EX_NP, sel & ~0x3);
 	}
-	return true;
+	return set_accessed(cpu, sel, w2);
 }
 
 static bool __pmiret_check_cs_outer(CPUI386 *cpu, int sel)
@@ -5136,7 +5192,7 @@ static bool __pmiret_check_cs_outer(CPUI386 *cpu, int sel)
 //		dolog("__pmiret_check_cs_outer: seg not present %04x\n", sel);
 		THROW(EX_NP, sel & ~0x3);
 	}
-	return true;
+	return set_accessed(cpu, sel, w2);
 }
 
 noinline static bool __IRETD_real_mode_helper(CPUI386 *cpu)
@@ -5291,6 +5347,7 @@ static bool pmret(CPUI386 *cpu, bool opsz16, int off, bool isiret)
 			if (((w2 >> 9) & 0xd) != 0x9 || ((w2 >> 13) & 3) != rpl || (newss & 3) != rpl)
 				THROW(EX_GP, newss & 0xfffc);
 			if (!((w2 >> 15) & 1)) THROW(EX_SS, newss & 0xfffc);
+			TRY(set_accessed(cpu, newss, w2));
 
 			if (isiret)
 				cpu->flags = newflags;
