@@ -111,13 +111,18 @@ struct KBDState {
     void (*system_reset_request)(void *sys);
 };
 
+#ifndef I8042_SET_A20      /* the output port's bit 1; an embedder may define these */
+#define I8042_SET_A20(val)
+#define I8042_GET_A20() 1
+#endif
 static void ioport_set_a20(int val)
 {
+    I8042_SET_A20(val);
 }
 
 static int ioport_get_a20(void)
 {
-    return 1;
+    return I8042_GET_A20();
 }
 
 /* update irq and KBD_STAT_[MOUSE_]OBF */
