@@ -30,6 +30,20 @@
 typedef void FPU;
 #endif
 
+/* hooks for an embedder that includes this file; all empty by default */
+#ifndef I386_CPU_EXTRA		/* more fields of struct CPUI386 */
+#define I386_CPU_EXTRA
+#endif
+#ifndef I386_ON_STORE		/* guest RAM [addr, addr+n) is about to be written */
+#define I386_ON_STORE(cpu, addr, n)
+#endif
+#ifndef I386_PHYS		/* physical address as the bus sees it (A20) */
+#define I386_PHYS(cpu, a) (a)
+#endif
+#ifndef I386_ON_SEG		/* seg[] entry changed */
+#define I386_ON_SEG(cpu, seg)
+#endif
+
 struct CPUI386 {
 #ifdef I386_OPT1
 	union {
@@ -125,6 +139,7 @@ struct CPUI386 {
 #define CPUID_LM80_0 0
 #define CPUID_LM81_2 0
 #endif
+	I386_CPU_EXTRA
 };
 
 #define dolog(...) fprintf(stderr, __VA_ARGS__)
@@ -234,6 +249,7 @@ static inline u8 pload8(CPUI386 *cpu, uword addr)
 
 static inline void pstore8(CPUI386 *cpu, uword addr, u8 val)
 {
+	I386_ON_STORE(cpu, addr, 1);
 	cpu->phys_mem[addr] = val;
 }
 
@@ -258,6 +274,7 @@ static inline u32 pload32(CPUI386 *cpu, uword addr)
 
 static inline void pstore16(CPUI386 *cpu, uword addr, u16 val)
 {
+	I386_ON_STORE(cpu, addr, 2);
 	struct { u16 v; } __attribute__((packed))
 		*q = (void *) &(cpu->phys_mem[addr]);
 	q->v = val;
@@ -265,6 +282,7 @@ static inline void pstore16(CPUI386 *cpu, uword addr, u16 val)
 
 static inline void pstore32(CPUI386 *cpu, uword addr, u32 val)
 {
+	I386_ON_STORE(cpu, addr, 4);
 	struct { u32 v; } __attribute__((packed))
 		*q = (void *) &(cpu->phys_mem[addr]);
 	q->v = val;
@@ -282,11 +300,13 @@ static inline u32 pload32(CPUI386 *cpu, uword addr)
 
 static inline void pstore16(CPUI386 *cpu, uword addr, u16 val)
 {
+	I386_ON_STORE(cpu, addr, 2);
 	*(u16 *)&(cpu->phys_mem[addr]) = val;
 }
 
 static inline void pstore32(CPUI386 *cpu, uword addr, u32 val)
 {
+	I386_ON_STORE(cpu, addr, 4);
 	*(u32 *)&(cpu->phys_mem[addr]) = val;
 }
 #endif
@@ -306,12 +326,14 @@ static inline u32 pload32(CPUI386 *cpu, uword addr)
 
 static inline void pstore16(CPUI386 *cpu, uword addr, u16 val)
 {
+	I386_ON_STORE(cpu, addr, 2);
 	cpu->phys_mem[addr] = val;
 	cpu->phys_mem[addr + 1] = val >> 8;
 }
 
 static inline void pstore32(CPUI386 *cpu, uword addr, u32 val)
 {
+	I386_ON_STORE(cpu, addr, 4);
 	cpu->phys_mem[addr] = val;
 	cpu->phys_mem[addr + 1] = val >> 8;
 	cpu->phys_mem[addr + 2] = val >> 16;
@@ -583,7 +605,7 @@ static bool IRAM_ATTR tlb_refill(CPUI386 *cpu, struct tlb_entry *ent, uword lpgn
 		return true;
 	}
 
-	uword base_addr = cpu->cr3 & ~0xfff;
+	uword base_addr = I386_PHYS(cpu, cpu->cr3 & ~0xfff);
 	uword i = lpgno >> 10;
 	uword j = lpgno & 1023;
 
@@ -595,7 +617,7 @@ static bool IRAM_ATTR tlb_refill(CPUI386 *cpu, struct tlb_entry *ent, uword lpgn
 		return false;
 	mem[base_addr + i * 4] |= 1 << 5; // accessed
 
-	uword base_addr2 = pde & ~0xfff;
+	uword base_addr2 = I386_PHYS(cpu, pde & ~0xfff);
 	if (base_addr2 + 4095 > cpu->phys_mem_last)
 		return false;
 	uword pte = pload32(cpu, base_addr2 + j * 4);
@@ -606,7 +628,7 @@ static bool IRAM_ATTR tlb_refill(CPUI386 *cpu, struct tlb_entry *ent, uword lpgn
 //	mem[base_addr2 + j * 4] |= 1 << 6; // dirty
 
 	ent->lpgno = lpgno;
-	ent->xaddr = (pte & ~0xfff) ^ (lpgno << 12);
+	ent->xaddr = I386_PHYS(cpu, pte & ~0xfff) ^ (lpgno << 12);
 	pte = pte & ((pde & 7) | 0xfffffff8);
 	ent->pte_lookup = pte_lookup[!!(cpu->cr0 & CR0_WP)][(pte >> 1) & 3];
 	ent->ppte = &(mem[base_addr2 + j * 4]);
@@ -664,7 +686,7 @@ static bool IRAM_ATTR translate_laddr(CPUI386 *cpu, OptAddr *res, int rwm, uword
 		}
 	} else {
 		res->res = ADDR_OK1;
-		res->addr1 = laddr;
+		res->addr1 = I386_PHYS(cpu, laddr);
 	}
 	return true;
 }
@@ -736,7 +758,7 @@ static bool IRAM_ATTR translate8r(CPUI386 *cpu, OptAddr *res, int seg, uword add
 		res->addr1 = ent->xaddr ^ laddr;
 	} else {
 		res->res = ADDR_OK1;
-		res->addr1 = laddr;
+		res->addr1 = I386_PHYS(cpu, laddr);
 	}
 
 	return true;
@@ -1125,6 +1147,7 @@ static bool set_seg(CPUI386 *cpu, int seg, int sel)
 		if (seg == SEG_SS) {
 			cpu->sp_mask = 0xffff;
 		}
+		I386_ON_SEG(cpu, seg);
 		return true;
 	}
 
@@ -1135,6 +1158,7 @@ static bool set_seg(CPUI386 *cpu, int seg, int sel)
 		cpu->seg[seg].base = 0;
 		cpu->seg[seg].limit = 0;
 		cpu->seg[seg].flags = 0;
+		I386_ON_SEG(cpu, seg);
 		return true;
 	}
 	TRY(read_desc(cpu, sel, &w1, &w2));
@@ -1175,6 +1199,7 @@ static bool set_seg(CPUI386 *cpu, int seg, int sel)
 	if (seg == SEG_SS) {
 		cpu->sp_mask = cpu->seg[SEG_SS].flags & SEG_B_BIT ? 0xffffffff : 0xffff;
 	}
+	I386_ON_SEG(cpu, seg);
 	return true;
 }
 
