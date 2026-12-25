@@ -5125,7 +5125,7 @@ static bool pmret(CPUI386 *cpu, bool opsz16, int off, bool isiret)
 
 	if (isiret) {
 		uword mask = 0;
-		if (cpu->cpl > 0) mask |= IOPL;
+		if (cpu->cpl > 0) mask |= IOPL | VM;	/* only level 0 may change them; no fault */
 		if (get_IOPL(cpu) < cpu->cpl) mask |= IF;
 		newflags = (oldflags & mask) | (newflags & ~mask);
 		newflags &= EFLAGS_MASK;
@@ -5133,11 +5133,9 @@ static bool pmret(CPUI386 *cpu, bool opsz16, int off, bool isiret)
 	}
 
 	if (isiret && (newflags & VM)) {
-		if (cpu->cpl != 0) cpu_abort(cpu, -208);
-		// return to v8086
+		// return to v8086: only at level 0 with a 32-bit operand, as VM comes from the old flags otherwise
 //		dolog("pmiret PVL %d => %d (vm) %04x:%08x\n", cpu->cpl, 3, newcs, newip);
 		OptAddr meml_vmes, meml_vmds, meml_vmfs, meml_vmgs;
-		if (opsz16) cpu_abort(cpu, -209);
 		TRY(translate(cpu, &meml4, 1, SEG_SS, (sp + 12) & sp_mask, 4, 0));
 		TRY(translate(cpu, &meml5, 1, SEG_SS, (sp + 16) & sp_mask, 4, 0));
 		TRY(translate(cpu, &meml_vmes, 1, SEG_SS, (sp + 20) & sp_mask, 4, 0));
