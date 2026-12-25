@@ -2681,6 +2681,14 @@ static bool call_isr(CPUI386 *cpu, int no, bool pusherr, int ext);
 #define xdir16 int dir = (cpu->flags & DF) ? -2 : 2;
 #define xdir32 int dir = (cpu->flags & DF) ? -4 : 4;
 
+/* REP with a 16-bit index: elements up to the end of the 64 KB, where the index starts again at the other end */
+#define STR_WRAP(BIT, ABIT, r, count) \
+	if (ABIT == 16) { \
+		uword countw = (dir > 0 ? 0xffff - lreg16(r) : lreg16(r)) / (BIT / 8) + 1; \
+		if (countw < count) \
+			count = countw; \
+	}
+
 #define STOS_helper2(BIT, ABIT) \
 	OptAddr memld; \
 	uword cx = lreg ## ABIT(1); \
@@ -2700,6 +2708,7 @@ static bool call_isr(CPUI386 *cpu, int no, bool pusherr, int ext);
 		else countd = 1 + (memld.addr1 & 4095) / (BIT / 8); \
 		if (countd < count) \
 			count = countd; \
+		STR_WRAP(BIT, ABIT, 7, count) \
 		for (uword i = 0; i <= count - 1; i++) { \
 			saddr ## BIT(&memld, ax); \
 			memld.addr1 += dir; \
@@ -2809,6 +2818,8 @@ static bool call_isr(CPUI386 *cpu, int no, bool pusherr, int ext);
 			count = counts; \
 		if (countd < count) \
 			count = countd; \
+		STR_WRAP(BIT, ABIT, 6, count) \
+		STR_WRAP(BIT, ABIT, 7, count) \
 		if (cpu->cb.iomem_write_string && in_iomem(memld.addr1) && \
 		    dir > 0  && in_iomem(memld.addr1 + count - 1) && \
 		    (memls.addr1 | 4095) <= cpu->phys_mem_last && \
@@ -2919,6 +2930,7 @@ static bool call_isr(CPUI386 *cpu, int no, bool pusherr, int ext);
 		else countd = 1 + (memld.addr1 & 4095) / (BIT / 8); \
 		if (countd < count) \
 			count = countd; \
+		STR_WRAP(BIT, ABIT, 7, count) \
 		if (cpu->cb.io_read_string && dir > 0 && \
 		    (memld.addr1 | 4095) <= cpu->phys_mem_last && \
 		    !in_iomem(memld.addr1) && !in_iomem(memld.addr1 | 4095)) { \
@@ -2982,6 +2994,7 @@ static bool call_isr(CPUI386 *cpu, int no, bool pusherr, int ext);
 		else counts = 1 + (memls.addr1 & 4095) / (BIT / 8); \
 		if (counts < count) \
 			count = counts; \
+		STR_WRAP(BIT, ABIT, 6, count) \
 		if (cpu->cb.io_write_string && dir > 0 && \
 		    (memls.addr1 | 4095) <= cpu->phys_mem_last && \
 		    !in_iomem(memls.addr1) && !in_iomem(memls.addr1 | 4095)) { \
