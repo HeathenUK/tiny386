@@ -1989,7 +1989,7 @@ static int bf_read_async(BlockDevice *bs,
         fprintf(f, "%" PRId64 " %d\n", sector_num, n);
     }
 #endif
-    if (!bf->f)
+    if (!bf->f || sector_num + n > bf->nb_sectors)
         return -1;
     if (bf->mode == BF_MODE_SNAPSHOT) {
         int i;
@@ -2023,6 +2023,8 @@ static int bf_write_async(BlockDevice *bs,
         ret = -1; /* error */
         break;
     case BF_MODE_RW:
+        if (sector_num + n > bf->nb_sectors)
+            return -1;
         fseeko(bf->f, bf->start_offset + sector_num * SECTOR_SIZE, SEEK_SET);
         fwrite(buf, 1, n * SECTOR_SIZE, bf->f);
         ret = 0;
