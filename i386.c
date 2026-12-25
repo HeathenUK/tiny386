@@ -1263,7 +1263,10 @@ static inline void clear_segs(CPUI386 *cpu)
 		INST ## SUFFIX(rm, reg, lreg ## BIT, sreg ## BIT, lreg ## BIT, sreg ## BIT) \
 	} else { \
 		TRY(modsib(cpu, adsz16, mod, rm, &addr, &curr_seg)); \
-		if (BT) addr += ((sword) sext ## BIT(lreg ## BIT(reg)) >> (BIT == 16 ? 4 : 5)) * (BIT / 8); \
+		if (BT) { \
+			addr += ((sword) sext ## BIT(lreg ## BIT(reg)) >> (BIT == 16 ? 4 : 5)) * (BIT / 8); \
+			if (adsz16) addr &= 0xffff; \
+		} \
 		TRY(translate ## BIT(cpu, &meml, rwm, curr_seg, addr)); \
 		INST ## SUFFIX(&meml, reg, laddr ## BIT, saddr ## BIT, lreg ## BIT, sreg ## BIT) \
 	}

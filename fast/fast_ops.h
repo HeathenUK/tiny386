@@ -1041,10 +1041,12 @@ FL(op_bt): { u8 b = pc[-1]; u8 m = *pc++; int r = (m >> 3) & 7, rm = m & 7;
 		u8 *p;
 		if (opsz16) {
 			off += ((s16) lreg16(r) >> 4) * 2;
+			if (adsz16) off &= 0xffff;
 			FPTR(p, seg, off, 2, b != 0xa3);
 			BT_OPS(w, p, r, fm16, fs16, lreg16, sreg16)
 		} else {
 			off += ((s32) lreg32(r) >> 5) * 4;
+			if (adsz16) off &= 0xffff;
 			FPTR(p, seg, off, 4, b != 0xa3);
 			BT_OPS(d, p, r, fm32, fs32, lreg32, sreg32)
 		}
