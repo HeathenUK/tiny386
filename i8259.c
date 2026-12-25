@@ -213,8 +213,6 @@ static void pic_ioport_write(void *opaque, uint32_t addr, uint32_t val)
 			s->init_state = 1;
 			s->init4 = val & 1;
 			s->single_mode = val & 2;
-			if (val & 0x08)
-				hw_error("level sensitive irq not supported");
 		} else if (val & 0x08) {
 			if (val & 0x04)
 				s->poll = 1;
