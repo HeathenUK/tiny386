@@ -683,7 +683,8 @@ void cpui386_step(CPUI386 *cpu, int stepcount)
 		cpu->halt = false;
 		int no = cpu->cb.pic_read_irq(cpu->cb.pic);
 		cpu->ip = cpu->next_ip;
-		TRY1(call_isr(cpu, no, false, 1));
+		if (!call_isr(cpu, no, false, 1))
+			deliver_exception(cpu);
 	}
 
 	if (cpu->halt) {
@@ -696,14 +697,6 @@ void cpui386_step(CPUI386 *cpu, int stepcount)
 	int ret = fast_exec(cpu, stepcount);
 	cpu->ifetch.paddr = 0;
 	if (!ret) {
-		bool pusherr = false;
-		switch (cpu->excno) {
-		case EX_DF: case EX_TS: case EX_NP: case EX_SS: case EX_GP:
-		case EX_PF:
-			pusherr = true;
-		}
-		cpu->next_ip = cpu->ip;
-
-		TRY1(call_isr(cpu, cpu->excno, pusherr, 1));
+		deliver_exception(cpu);
 	}
 }

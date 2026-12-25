@@ -40,6 +40,12 @@ typedef void FPU;
 #ifndef I386_PHYS		/* physical address as the bus sees it (A20) */
 #define I386_PHYS(cpu, a) (a)
 #endif
+#ifndef I386_ON_DELIVER		/* exception no is delivered */
+#define I386_ON_DELIVER(cpu, no)
+#endif
+#ifndef I386_ON_SHUTDOWN	/* a fault while a double fault is delivered: a PC resets */
+#define I386_ON_SHUTDOWN(cpu) cpui386_reset(cpu)
+#endif
 #ifndef I386_ON_SEG		/* seg[] entry changed */
 #define I386_ON_SEG(cpu, seg)
 #endif
@@ -152,7 +158,6 @@ struct CPUI386 {
 #define wordmask ((uword) ((sword) -1))
 #define TRY(f) if(!(f)) { return false; }
 #define TRYL(f) if(unlikely(!(f))) { return false; }
-#define TRY1(f) if(unlikely(!(f))) { dolog("@ %s %s %d\n", __FILE__, __FUNCTION__, __LINE__); cpu_abort(cpu, -1); }
 #define THROW(ex, err) do { cpu->excno = (ex); cpu->excerr = (err); return false; } while(0)
 #define THROW0(ex) do { cpu->excno = (ex); return false; } while(0)
 
@@ -223,13 +228,6 @@ enum {
 #define SEGi(x) (cpu->seg[x].sel)
 
 static void cpu_debug(CPUI386 *cpu);
-
-void cpu_abort(CPUI386 *cpu, int code)
-{
-	dolog("abort: %d %x cycle %ld\n", code, code, cpu->cycle);
-	cpu_debug(cpu);
-	abort();
-}
 
 static uword sext8(u8 a)
 {
@@ -5068,7 +5066,6 @@ static bool IRAM_ATTR call_isr(CPUI386 *cpu, int no, bool pusherr, int ext)
 			cpu->flags &= ~IF;
 		return true;
 	}
-	default: assert(false);
 	}
 	TRY(set_seg(cpu, SEG_CS, newcs));
 	cpu->next_ip = newip;
@@ -5310,6 +5307,57 @@ static bool pmret(CPUI386 *cpu, bool opsz16, int off, bool isiret)
 	return true;
 }
 
+/*
+ * Exception delivery with the double-fault rules: a fault while an exception is delivered is taken in its place,
+ * unless both are contributory (#DE #TS #NP #SS #GP), or the first is #PF and the second #PF or contributory:
+ * then #DF with error code 0. A fault while #DF is delivered is a shutdown.
+ */
+static int exc_class(int no)
+{
+	switch (no) {
+	case EX_DE: case EX_TS: case EX_NP: case EX_SS: case EX_GP:
+		return 1;
+	case EX_PF:
+		return 2;
+	}
+	return 0;
+}
+
+static bool exc_has_err(int no)
+{
+	switch (no) {
+	case EX_DF: case EX_TS: case EX_NP: case EX_SS: case EX_GP:
+	case EX_PF:
+		return true;
+	}
+	return false;
+}
+
+/* deliver exception cpu->excno (error code cpu->excerr) at cpu->ip */
+static void deliver_exception(CPUI386 *cpu)
+{
+	int no = cpu->excno;
+	for (int depth = 0; depth < 4; depth++) {
+		cpu->next_ip = cpu->ip;
+		I386_ON_DELIVER(cpu, no);
+		if (call_isr(cpu, no, exc_has_err(no), 1))
+			return;
+		int second = cpu->excno;
+		if (no == EX_DF)
+			break;
+		int c1 = exc_class(no), c2 = exc_class(second);
+		if ((c1 == 1 && c2 == 1) || (c1 == 2 && c2 != 0)) {
+			no = EX_DF;
+			cpu->excerr = 0;
+		} else {
+			no = second;
+		}
+		cpu->excno = no;
+	}
+	dolog("i386: triple fault (shutdown) at %04x:%08x\n", cpu->seg[SEG_CS].sel, cpu->ip);
+	I386_ON_SHUTDOWN(cpu);
+}
+
 void cpui386_step(CPUI386 *cpu, int stepcount)
 {
 	if ((cpu->flags & IF) && cpu->intr) {
@@ -5317,7 +5365,8 @@ void cpui386_step(CPUI386 *cpu, int stepcount)
 		cpu->halt = false;
 		int no = cpu->cb.pic_read_irq(cpu->cb.pic);
 		cpu->ip = cpu->next_ip;
-		TRY1(call_isr(cpu, no, false, 1));
+		if (!call_isr(cpu, no, false, 1))
+			deliver_exception(cpu);
 	}
 
 	if (cpu->halt) {
@@ -5332,15 +5381,7 @@ void cpui386_step(CPUI386 *cpu, int stepcount)
 		if (cpu->excno == 0x8664)
 			return;
 #endif
-		bool pusherr = false;
-		switch (cpu->excno) {
-		case EX_DF: case EX_TS: case EX_NP: case EX_SS: case EX_GP:
-		case EX_PF:
-			pusherr = true;
-		}
-		cpu->next_ip = cpu->ip;
-
-		TRY1(call_isr(cpu, cpu->excno, pusherr, 1));
+		deliver_exception(cpu);
 	}
 }
 
