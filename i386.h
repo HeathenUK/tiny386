@@ -23,6 +23,10 @@ typedef s32 sword;
 
 typedef struct CPUI386 CPUI386;
 
+#ifndef I386_CB_EXTRA		/* more callbacks for an embedder that includes i386.c; define it before every include of this file */
+#define I386_CB_EXTRA
+#endif
+
 typedef struct {
 	void *pic;
 	int (*pic_read_irq)(void *);
@@ -45,6 +49,7 @@ typedef struct {
 	u32 (*iomem_read32)(void *, uword);
 	void (*iomem_write32)(void *, uword, u32);
 	bool (*iomem_write_string)(void *, uword, uint8_t *, int);
+	I386_CB_EXTRA
 } CPU_CB;
 
 typedef struct {

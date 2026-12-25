@@ -43,6 +43,10 @@ typedef void FPU;
 #ifndef I386_ON_SEG		/* seg[] entry changed */
 #define I386_ON_SEG(cpu, seg)
 #endif
+#ifndef I386_ON_FETCH_PAGE	/* the page at physical address addr is the one instructions are fetched from now */
+#define I386_ON_FETCH_PAGE(cpu, addr)
+#endif
+/* I386_TRANSLATE_INC: a file with the embedder's own tlb_refill() to translate8r() */
 
 struct CPUI386 {
 #ifdef I386_OPT1
@@ -594,6 +598,9 @@ static int pte_lookup[2][4][2][2] = { //[wp != 0][(pte >> 1) & 3][cpl == 3][rwm 
 	}
 };
 
+#ifdef I386_TRANSLATE_INC
+#include I386_TRANSLATE_INC
+#else
 static bool IRAM_ATTR tlb_refill(CPUI386 *cpu, struct tlb_entry *ent, uword lpgno)
 {
 	if (unlikely(GET_LM_EFER(cpu) & 0x100)) {
@@ -763,6 +770,8 @@ static bool IRAM_ATTR translate8r(CPUI386 *cpu, OptAddr *res, int seg, uword add
 
 	return true;
 }
+
+#endif /* I386_TRANSLATE_INC */
 
 static inline bool translate8(CPUI386 *cpu, OptAddr *res, int rwm, int seg, uword addr)
 {
@@ -936,6 +945,7 @@ static bool IRAM_ATTR peek8(CPUI386 *cpu, u8 *val)
 	if (likely(paddr <= cpu->phys_mem_last - 4096 && !in_iomem(paddr + 16))) {
 		cpu->ifetch.laddr = laddr & (~4095ul);
 		cpu->ifetch.xaddr = paddr ^ laddr;
+		I386_ON_FETCH_PAGE(cpu, paddr);
 	}
 	return true;
 }
@@ -1217,6 +1227,7 @@ static inline void clear_segs(CPUI386 *cpu)
 				cpu->seg[segs[i]].base = 0;
 				cpu->seg[segs[i]].limit = 0;
 				cpu->seg[segs[i]].flags = 0;
+				I386_ON_SEG(cpu, segs[i]);
 			}
 		}
 	}
@@ -3960,6 +3971,8 @@ static void __sysenter(CPUI386 *cpu, int pl, int cs)
 	cpu->seg[SEG_SS].base = 0;
 	cpu->seg[SEG_SS].limit = 0xffffffff;
 	cpu->seg[SEG_SS].flags = SEG_B_BIT | 0x53 | (pl << 5);
+	I386_ON_SEG(cpu, SEG_CS);
+	I386_ON_SEG(cpu, SEG_SS);
 }
 
 #define SYSENTER() \
