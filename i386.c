@@ -1129,6 +1129,14 @@ static bool set_seg(CPUI386 *cpu, int seg, int sel)
 	}
 
 	uword w1, w2;
+	if (!(sel & ~0x3) && seg != SEG_CS) { // null selector: GDT[0] is never read
+		if (seg == SEG_SS) THROW(EX_GP, 0);
+		cpu->seg[seg].sel = sel;
+		cpu->seg[seg].base = 0;
+		cpu->seg[seg].limit = 0;
+		cpu->seg[seg].flags = 0;
+		return true;
+	}
 	TRY(read_desc(cpu, sel, &w1, &w2));
 
 	// TODO: various permission checks
