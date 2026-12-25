@@ -261,7 +261,9 @@ int ini_parse_stream(ini_reader reader, void* stream, ini_handler handler,
                 value = end + 1;
 #if INI_ALLOW_INLINE_COMMENTS
                 value = ini_lskip(value);
-                if (*value != '"') {
+                if (value > end + 1 && *value && strchr(INI_INLINE_COMMENT_PREFIXES, *value)) {
+                    *value = '\0'; /* "key = ; comment": the value is empty */
+                } else if (*value != '"') {
                     end = ini_find_chars_or_comment(value, NULL);
                     if (*end)
                         *end = '\0';
