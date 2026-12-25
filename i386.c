@@ -3822,6 +3822,7 @@ static bool verrw_helper(CPUI386 *cpu, int sel, int wr, int *zf)
 		REGi(1) = 0; \
 		if (cpu->fpu) REGi(2) |= 1; \
 		if (cpu->gen > 5) REGi(2) |= 0x8820; \
+		if (cpu->gen == 5 && cpu->fpu) REGi(2) |= CPUID_SIMD_FEATURE & 0x800000; \
 		if (cpu->gen > 5 && cpu->fpu) { \
 			REGi(2) |= CPUID_SIMD_FEATURE; \
 			REGi(1) |= CPUID_SIMD_FEATURE2; \
