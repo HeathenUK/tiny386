@@ -4646,7 +4646,8 @@ static bool IRAM_ATTR call_isr(CPUI386 *cpu, int no, bool pusherr, int ext)
 		OptAddr meml;
 		uword base = cpu->idt.base;
 		int off = no * 4;
-		TRY1(translate_laddr(cpu, &meml, 1, base + off, 4, 0));
+		if (off + 3 > cpu->idt.limit) THROW(EX_GP, 0);
+		TRY(translate_laddr(cpu, &meml, 1, base + off, 4, 0));
 		uword w1 = load32(cpu, &meml);
 		int newcs = w1 >> 16;
 		uword newip = w1 & 0xffff;
@@ -4679,9 +4680,9 @@ static bool IRAM_ATTR call_isr(CPUI386 *cpu, int no, bool pusherr, int ext)
 		THROW(EX_GP, off | 2 | ext);
 	}
 
-	TRY1(translate_laddr(cpu, &meml, 1, base + off, 4, 0));
+	TRY(translate_laddr(cpu, &meml, 1, base + off, 4, 0));
 	uword w1 = load32(cpu, &meml);
-	TRY1(translate_laddr(cpu, &meml, 1, base + off + 4, 4, 0));
+	TRY(translate_laddr(cpu, &meml, 1, base + off + 4, 4, 0));
 	uword w2 = load32(cpu, &meml);
 
 	int gt = (w2 >> 8) & 0xf;
