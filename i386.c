@@ -5028,7 +5028,6 @@ static bool IRAM_ATTR call_isr(CPUI386 *cpu, int no, bool pusherr, int ext)
 	}
 	case 3: /* from v8086 */ {
 //		dolog("int from v8086\n");
-		if (gate16) cpu_abort(cpu, -206);
 //		dolog("call_isr %d %x PVL %d => 0\n", no, no, cpu->cpl, csdpl);
 		int newpl = 0;
 		uword oldss = cpu->seg[SEG_SS].sel;
@@ -5039,40 +5038,22 @@ static bool IRAM_ATTR call_isr(CPUI386 *cpu, int no, bool pusherr, int ext)
 		TRY(tss_stack(cpu, newpl, ext, &newsp, &newss));
 		TRY(stack_enter(cpu, &old, newss, newsp));
 		uword sp_mask = cpu->sp_mask;
-		OptAddr memlg, memlf, memld, memle;
-		OptAddr meml1, meml2, meml3, meml4, meml5, meml6;
 		uword sp = lreg32(4);
-		TRYS(translate(cpu, &memlg, 2, SEG_SS, (sp - 4 * 1) & sp_mask, 4, 0));
-		TRYS(translate(cpu, &memlf, 2, SEG_SS, (sp - 4 * 2) & sp_mask, 4, 0));
-		TRYS(translate(cpu, &memld, 2, SEG_SS, (sp - 4 * 3) & sp_mask, 4, 0));
-		TRYS(translate(cpu, &memle, 2, SEG_SS, (sp - 4 * 4) & sp_mask, 4, 0));
-		TRYS(translate(cpu, &meml1, 2, SEG_SS, (sp - 4 * 5) & sp_mask, 4, 0));
-		TRYS(translate(cpu, &meml2, 2, SEG_SS, (sp - 4 * 6) & sp_mask, 4, 0));
-		TRYS(translate(cpu, &meml3, 2, SEG_SS, (sp - 4 * 7) & sp_mask, 4, 0));
-		TRYS(translate(cpu, &meml4, 2, SEG_SS, (sp - 4 * 8) & sp_mask, 4, 0));
-		TRYS(translate(cpu, &meml5, 2, SEG_SS, (sp - 4 * 9) & sp_mask, 4, 0));
-		if (pusherr) {
-			TRYS(translate(cpu, &meml6, 2, SEG_SS, (sp - 4 * 10) & sp_mask, 4, 0));
-		}
-		saddr32(&memlg, cpu->seg[SEG_GS].sel);
-		saddr32(&memlf, cpu->seg[SEG_FS].sel);
-		saddr32(&memld, cpu->seg[SEG_DS].sel);
-		saddr32(&memle, cpu->seg[SEG_ES].sel);
-		saddr32(&meml1, oldss);
-		saddr32(&meml2, oldsp);
-
+		int n = pusherr ? 10 : 9, w = gate16 ? 2 : 4;	/* a 16-bit gate pushes words */
+		OptAddr push[10];
+		for (int i = 0; i < n; i++)
+			TRYS(translate(cpu, &push[i], 2, SEG_SS, (sp - w * (i + 1)) & sp_mask, w, 0));
 		refresh_flags(cpu);
 		cpu->cc.mask = 0;
-		saddr32(&meml3, cpu->flags | VM);
-
-		saddr32(&meml4, cpu->seg[SEG_CS].sel);
-		saddr32(&meml5, cpu->ip);
-		if (pusherr) {
-			saddr32(&meml6, cpu->excerr);
-			set_sp(sp - 4 * 10, sp_mask);
-		} else {
-			set_sp(sp - 4 * 9, sp_mask);
+		const uword val[10] = {
+			cpu->seg[SEG_GS].sel, cpu->seg[SEG_FS].sel, cpu->seg[SEG_DS].sel, cpu->seg[SEG_ES].sel,
+			oldss, oldsp, cpu->flags | VM, cpu->seg[SEG_CS].sel, cpu->ip, cpu->excerr,
+		};
+		for (int i = 0; i < n; i++) {
+			if (gate16) saddr16(&push[i], val[i]);
+			else saddr32(&push[i], val[i]);
 		}
+		set_sp(sp - w * n, sp_mask);
 
 		newcs = (newcs & (~3)) | newpl;
 		TRY(set_seg(cpu, SEG_DS, 0));
