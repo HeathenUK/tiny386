@@ -3358,7 +3358,7 @@ static bool enter_helper(CPUI386 *cpu, bool opsz16, uword sp_mask,
 
 #define LTR(a, la, sa) \
 	if (cpu->cpl != 0) THROW(EX_GP, 0); \
-	TRY(set_seg(cpu, SEG_TR, la(a)));
+	TRY(load_tr(cpu, la(a)));
 
 #define STR(a, la, sa) \
 	sa(a, cpu->seg[SEG_TR].sel);
@@ -3999,6 +3999,7 @@ static void __sysenter(CPUI386 *cpu, int pl, int cs)
 
 static bool pmcall(CPUI386 *cpu, bool opsz16, uword addr, int sel, bool isjmp);
 static bool pmret(CPUI386 *cpu, bool opsz16, int off, bool isiret);
+static bool load_tr(CPUI386 *cpu, int sel);
 noinline static bool __IRETD_real_mode_helper(CPUI386 *cpu);
 
 static bool verbose;
@@ -4330,87 +4331,181 @@ GRPEND
 	return true;
 }
 
-// XXX: incomplete
-enum { TS_JMP, TS_CALL, TS_IRET };
-static bool task_switch(CPUI386 *cpu, int tss, int sw_type)
+/*
+ * Tasks. A TSS descriptor's type: 1, 3 (busy) of 16 bits, 9, 11 (busy) of 32 bits.
+ */
+static bool set_busy(CPUI386 *cpu, int sel, bool busy)
 {
 	OptAddr meml;
-	int oldtss = cpu->seg[SEG_TR].sel;
-	int tr_type = cpu->seg[SEG_TR].flags & 0xf;
-	assert (tr_type == 9 || tr_type == 11);
+	TRY(translate_laddr(cpu, &meml, 3, cpu->gdt.base + (sel & 0xfff8) + 5, 1, 0));
+	u8 v = load8(cpu, &meml);
+	store8(cpu, &meml, busy ? v | 2 : v & ~2);
+	return true;
+}
 
-	TRY1(translate(cpu, &meml, 2, SEG_TR, 0x20, 4, 0));
-	store32(cpu, &meml, cpu->next_ip);
+static bool load_tr(CPUI386 *cpu, int sel)
+{
+	uword w2;
+	sel &= 0xffff;
+	if ((sel & ~0x3) == 0) THROW(EX_GP, 0);
+	if (sel & 0x4) THROW(EX_GP, sel & ~0x3);
+	TRY(read_desc(cpu, sel, NULL, &w2));
+	int type = (w2 >> 8) & 0x1f;
+	if (type != 1 && type != 9) THROW(EX_GP, sel & ~0x3);
+	if (!((w2 >> 15) & 1)) THROW(EX_NP, sel & ~0x3);
+	TRY(set_busy(cpu, sel, true));
+	TRY(set_seg(cpu, SEG_TR, sel));
+	return true;
+}
+
+/* a new task's CS, SS or data segment (seg), its level pl; faults are the new task's, with #TS for most of them */
+static bool task_seg(CPUI386 *cpu, int seg, int sel, int pl, int ext)
+{
+	uword w2;
+	int err = (sel & 0xfffc) | ext;
+	if ((sel & 0xfffc) == 0) {
+		if (seg == SEG_CS || seg == SEG_SS) THROW(EX_TS, err);
+		return set_seg(cpu, seg, sel);
+	}
+	if (!read_desc(cpu, sel, NULL, &w2)) {
+		if (cpu->excno == EX_GP) THROW(EX_TS, err);
+		return false;
+	}
+	bool s = (w2 >> 12) & 1, code = (w2 >> 11) & 1, conforming = (w2 >> 10) & 1, rw = (w2 >> 9) & 1;
+	int dpl = (w2 >> 13) & 3, rpl = sel & 3;
+	bool ok;
+	if (seg == SEG_CS)
+		ok = s && code && (conforming ? dpl <= rpl : dpl == rpl);
+	else if (seg == SEG_SS)
+		ok = s && !code && rw && dpl == pl && rpl == pl;
+	else
+		ok = s && (!code || rw) && ((code && conforming) || (dpl >= pl && dpl >= rpl));
+	if (!ok) THROW(EX_TS, err);
+	if (!((w2 >> 15) & 1)) THROW(seg == SEG_SS ? EX_SS : EX_NP, err);
+	return set_seg(cpu, seg, sel);
+}
+
+/* All checks of the new TSS, and faults of either TSS's pages, come before the first change and are the old task's.
+ * After that the new task's state is there, and a fault in one of its segments is its own, at its first instruction.
+ * ext: 1 in the error codes when an interrupt or exception came through a task gate. */
+enum { TS_JMP, TS_CALL, TS_IRET };
+static bool task_switch(CPUI386 *cpu, int tss, int sw_type, int ext)
+{
+	OptAddr meml;
+	uword w1, w2;
+	tss &= 0xffff;
+	int oldtss = cpu->seg[SEG_TR].sel;
+	int err = (tss & ~0x3) | ext;
+	int exc = sw_type == TS_IRET ? EX_TS : EX_GP;
+	if ((tss & ~0x3) == 0 || (tss & 0x4)) THROW(exc, err);
+	if (!read_desc(cpu, tss, &w1, &w2)) {
+		if (cpu->excno == EX_GP) THROW(exc, err);
+		return false;
+	}
+	int type = (w2 >> 8) & 0x1f;
+	if ((type & ~8) != (sw_type == TS_IRET ? 3 : 1)) THROW(exc, err);
+	if (!((w2 >> 15) & 1)) THROW(EX_NP, err);
+	uword limit = (w2 & 0xf0000) | (w1 & 0xffff);
+	if (w2 & 0x00800000) limit = (limit << 12) | 0xfff;
+	bool new32 = type & 8, old32 = cpu->seg[SEG_TR].flags & 8;
+	if (limit < (new32 ? 0x67 : 0x2b)) THROW(EX_TS, err);
+	if (cpu->seg[SEG_TR].limit < (old32 ? 0x5f : 0x29)) THROW(EX_TS, (oldtss & ~0x3) | ext);
+
+	/* the new state. 32 bits: CR3 at 1Ch, EIP, EFLAGS, 8 registers, 6 selectors, LDT; 16 bits: IP at 0Eh, FLAGS, 8, 4, LDT */
+	uword base = (w1 >> 16) | ((w2 & 0xff) << 16) | (w2 & 0xff000000);
+	uword v[18] = { 0 };
+	if (new32) {
+		for (int i = 0; i < 18; i++) {
+			TRY(translate_laddr(cpu, &meml, 1, base + 0x1c + 4 * i, 4, 0));
+			v[i] = load32(cpu, &meml);
+		}
+	} else {
+		for (int i = 0; i < 15; i++) {
+			TRY(translate_laddr(cpu, &meml, 1, base + 0x0e + 2 * i, 2, 0));
+			v[i < 14 ? i + 1 : 17] = load16(cpu, &meml);
+		}
+		for (int i = 0; i < 8; i++)
+			v[3 + i] |= 0xffff0000;	/* as a 386 leaves them */
+	}
+	if (sw_type == TS_CALL)
+		TRY(translate_laddr(cpu, &meml, 2, base, 2, 0));
+
+	/* the old one: both ends, as it may lie on two pages, and the descriptors */
+	uword oldbase = cpu->seg[SEG_TR].base, at = old32 ? 0x20 : 0x0e;
+	TRY(translate_laddr(cpu, &meml, 2, oldbase + at, old32 ? 4 : 2, 0));
+	TRY(translate_laddr(cpu, &meml, 2, oldbase + (old32 ? 0x5c : 0x28), old32 ? 4 : 2, 0));
+	if (sw_type != TS_CALL)
+		TRY(translate_laddr(cpu, &meml, 3, cpu->gdt.base + (oldtss & 0xfff8) + 5, 1, 0));
+	if (sw_type != TS_IRET)
+		TRY(translate_laddr(cpu, &meml, 3, cpu->gdt.base + (tss & 0xfff8) + 5, 1, 0));
 
 	refresh_flags(cpu);
-	TRY1(translate(cpu, &meml, 2, SEG_TR, 0x24, 4, 0));
-	if (sw_type == TS_IRET)
-		store32(cpu, &meml, cpu->flags & ~NT);
-	else
-		store32(cpu, &meml, cpu->flags);
-
-	for (int i = 0; i < 8; i++) {
-		TRY1(translate(cpu, &meml, 2, SEG_TR, 0x28 + 4 * i, 4, 0));
-		store32(cpu, &meml, REGi(i));
+	cpu->cc.mask = 0;
+	for (int i = 0; i < (old32 ? 16 : 14); i++) {
+		uword x = i == 0 ? cpu->next_ip : i == 1 ? (sw_type == TS_IRET ? cpu->flags & ~NT : cpu->flags) :
+			i < 10 ? REGi(i - 2) : cpu->seg[i - 10].sel;
+		TRY(translate_laddr(cpu, &meml, 2, oldbase + at + i * (old32 ? 4 : 2), old32 ? 4 : 2, 0));
+		if (old32) store32(cpu, &meml, x);
+		else store16(cpu, &meml, x);
 	}
-
-	for (int i = 0; i < 6; i++) {
-		TRY1(translate(cpu, &meml, 2, SEG_TR, 0x48 + 4 * i, 4, 0));
-		store32(cpu, &meml, cpu->seg[i].sel);
-	}
-
-	// clear busy bit
-	if (sw_type == TS_JMP || sw_type == TS_IRET) {
-		uword addr = cpu->gdt.base + (cpu->seg[SEG_TR].sel & ~0x7);
-		TRY1(translate_laddr(cpu, &meml, 3, addr + 4, 4, 0));
-		store32(cpu, &meml, load32(cpu, &meml) & ~(1 << 9));
-	}
-
-	TRY1(set_seg(cpu, SEG_TR, tss));
-	int new_tr_type = cpu->seg[SEG_TR].flags & 0xf;
-	assert(new_tr_type == 9 || new_tr_type == 11);
-
-	// set busy bit
-	if (sw_type == TS_JMP || sw_type == TS_CALL) {
-		uword addr = cpu->gdt.base + (tss & ~0x7);
-		TRY1(translate_laddr(cpu, &meml, 3, addr + 4, 4, 0));
-		store32(cpu, &meml, load32(cpu, &meml) | (1 << 9));
-		cpu->seg[SEG_TR].flags |= 2;
-	}
-
-	cpu->cr0 |= 1 << 3; // set TS bit
-
-	TRY1(translate(cpu, &meml, 1, SEG_TR, 0x60, 4, 0));
-	TRY1(set_seg(cpu, SEG_LDT, load32(cpu, &meml)));
-
-	for (int i = 0; i < 8; i++) {
-		TRY1(translate(cpu, &meml, 1, SEG_TR, 0x28 + 4 * i, 4, 0));
-		REGi(i) = load32(cpu, &meml);
-	}
-
-	for (int i = 0; i < 6; i++) {
-		TRY1(translate(cpu, &meml, 1, SEG_TR, 0x48 + 4 * i, 4, 0));
-		TRY1(set_seg(cpu, i, load32(cpu, &meml)));
-	}
-
-	TRY1(translate(cpu, &meml, 1, SEG_TR, 0x20, 4, 0));
-	cpu->next_ip = load32(cpu, &meml);
-
-	TRY1(translate(cpu, &meml, 1, SEG_TR, 0x24, 4, 0));
-	cpu->flags = load32(cpu, &meml);
-	cpu->flags &= EFLAGS_MASK;
-	cpu->flags |= 0x2;
-	cpu->cc.mask = 0;	/* the new task's flags, not the old one's last operation's */
+	if (sw_type != TS_CALL)
+		TRY(set_busy(cpu, oldtss, false));
+	if (sw_type != TS_IRET)
+		TRY(set_busy(cpu, tss, true));
 	if (sw_type == TS_CALL) {
-		TRY1(translate(cpu, &meml, 2, SEG_TR, 0, 4, 0));
-		store32(cpu, &meml, oldtss);
-		cpu->flags |= NT;
+		TRY(translate_laddr(cpu, &meml, 2, base, 2, 0));
+		store16(cpu, &meml, oldtss);
 	}
 
-	TRY1(translate(cpu, &meml, 1, SEG_TR, 0x1c, 4, 0));
-	cpu->cr3 = load32(cpu, &meml);
-	tlb_clear(cpu);
+	/* from here on it is the new task */
+	cpu->seg[SEG_TR].sel = tss;
+	cpu->seg[SEG_TR].base = base;
+	cpu->seg[SEG_TR].limit = limit;
+	cpu->seg[SEG_TR].flags = ((w2 >> 8) & 0xffff) | 2;
+	I386_ON_SEG(cpu, SEG_TR);
+	cpu->cr0 |= 1 << 3; // set TS bit
+	if (new32 && (cpu->cr0 & CR0_PG)) {
+		cpu->cr3 = v[0];
+		tlb_clear(cpu);
+	}
+	cpu->ip = cpu->next_ip = v[1];
+	cpu->flags = ((new32 ? v[2] : v[2] & 0xffff) & EFLAGS_MASK) | 0x2;
+	if (sw_type == TS_CALL) cpu->flags |= NT;
+	for (int i = 0; i < 8; i++)
+		REGi(i) = v[3 + i];
 
+	/* all selectors first, for a fault's handler to see; the segments are not valid yet */
+	const uword *sels = v + 11;
+	for (int i = 0; i < 6; i++) {
+		cpu->seg[i].sel = sels[i] & 0xffff;
+		cpu->seg[i].base = 0;
+		cpu->seg[i].limit = 0;
+		cpu->seg[i].flags = 0;
+		I386_ON_SEG(cpu, i);
+	}
+	cpu->seg[SEG_LDT].sel = v[17] & 0xffff;
+	cpu->seg[SEG_LDT].base = 0;
+	cpu->seg[SEG_LDT].limit = 0;
+	cpu->seg[SEG_LDT].flags = 0;
+	int pl = cpu->flags & VM ? 3 : sels[SEG_CS] & 3;
+	cpu->cpl = pl;
+
+	int ldt = v[17] & 0xffff;
+	if (ldt & ~0x3) {
+		int lerr = (ldt & ~0x3) | ext;
+		if (ldt & 0x4) THROW(EX_TS, lerr);
+		if (!read_desc(cpu, ldt, NULL, &w2)) {
+			if (cpu->excno == EX_GP) THROW(EX_TS, lerr);
+			return false;
+		}
+		if (((w2 >> 8) & 0x9f) != 0x82) THROW(EX_TS, lerr);
+		TRY(set_seg(cpu, SEG_LDT, ldt));
+	}
+	static const u8 order[6] = { SEG_CS, SEG_SS, SEG_DS, SEG_ES, SEG_FS, SEG_GS };
+	for (int i = 0; i < 6; i++) {
+		int sel = sels[order[i]] & 0xffff;
+		TRY(cpu->flags & VM ? set_seg(cpu, order[i], sel) : task_seg(cpu, order[i], sel, pl, ext));
+	}
 	return true;
 }
 
@@ -4543,20 +4638,15 @@ static bool pmcall(CPUI386 *cpu, bool opsz16, uword addr, int sel, bool isjmp)
 		int gt = (w2 >> 8) & 0xf;
 		int wc = w2 & 31;
 
-		// only gates that can be called and an available TSS (16-bit ones are not supported) come through
-		if (gt != 4 && gt != 5 && gt != 9 && gt != 12) THROW(EX_GP, sel & ~0x3);
+		// only gates that can be called and an available TSS come through
+		if (gt != 1 && gt != 4 && gt != 5 && gt != 9 && gt != 12) THROW(EX_GP, sel & ~0x3);
 		if (dpl < cpu->cpl || dpl < (sel & 3))
 			THROW(EX_GP, sel & ~0x3);
 		if (!p) THROW(EX_NP, sel & ~0x3);
 
-		if (gt == 5 || gt == 9) {
-			// only 32bit TSS is supported now
-			int tr_type = cpu->seg[SEG_TR].flags & 0xf;
-			if (tr_type != 9 && tr_type != 11)
-				THROW(EX_TS, cpu->seg[SEG_TR].sel & ~0x3);
+		if (gt == 5 || gt == 1 || gt == 9)
 			return task_switch(cpu, gt == 5 ? newcs : sel,
-					   isjmp ? TS_JMP : TS_CALL);
-		}
+					   isjmp ? TS_JMP : TS_CALL, 0);
 
 		// call gates
 		// examine code segment selector in call gate descriptor
@@ -4799,7 +4889,7 @@ static bool IRAM_ATTR call_isr(CPUI386 *cpu, int no, bool pusherr, int ext)
 
 	/* task gate */
 	if (gt == 5) {
-		TRY(task_switch(cpu, w1 >> 16, TS_CALL));
+		TRY(task_switch(cpu, w1 >> 16, TS_CALL, ext));
 		/* an exception's error code goes onto the new task's stack (a 32-bit TSS's: 4 bytes) */
 		if (pusherr) {
 			OptAddr meml1;
@@ -5104,11 +5194,7 @@ static bool pmret(CPUI386 *cpu, bool opsz16, int off, bool isiret)
 			OptAddr meml;
 			TRY(translate(cpu, &meml, 1, SEG_TR, 0, 2, 0));
 			int tssback = laddr16(&meml);
-			dolog("IRET NT: tss curr: %04x back: %04x\n",
-			      cpu->seg[SEG_TR].sel, tssback);
-			// win2000 needs it...
-			if (tssback == 0) THROW(EX_TS, 0);
-			return task_switch(cpu, tssback, TS_IRET);
+			return task_switch(cpu, tssback, TS_IRET, 0);
 		}
 		if (opsz16)
 			off += 2;
@@ -5163,13 +5249,13 @@ static bool pmret(CPUI386 *cpu, bool opsz16, int off, bool isiret)
 		TRY(translate(cpu, &meml_vmfs, 1, SEG_SS, (sp + 28) & sp_mask, 4, 0));
 		TRY(translate(cpu, &meml_vmgs, 1, SEG_SS, (sp + 32) & sp_mask, 4, 0));
 		cpu->flags = newflags;
-		TRY1(set_seg(cpu, SEG_CS, newcs));
+		TRY(set_seg(cpu, SEG_CS, newcs));
 		set_sp(sp + 12, sp_mask);
 		cpu->next_ip = newip & 0xffff;
-		TRY1(set_seg(cpu, SEG_SS, laddr32(&meml5)));
-		TRY1(set_seg(cpu, SEG_ES, laddr32(&meml_vmes)));
-		TRY1(set_seg(cpu, SEG_DS, laddr32(&meml_vmds)));
-		TRY1(set_seg(cpu, SEG_FS, laddr32(&meml_vmfs)));
+		TRY(set_seg(cpu, SEG_SS, laddr32(&meml5)));
+		TRY(set_seg(cpu, SEG_ES, laddr32(&meml_vmes)));
+		TRY(set_seg(cpu, SEG_DS, laddr32(&meml_vmds)));
+		TRY(set_seg(cpu, SEG_FS, laddr32(&meml_vmfs)));
 		TRY(set_seg(cpu, SEG_GS, laddr32(&meml_vmgs)));
 		set_sp(laddr32(&meml4), 0xffffffff);
 	} else {
@@ -5191,7 +5277,7 @@ static bool pmret(CPUI386 *cpu, bool opsz16, int off, bool isiret)
 					return false;
 				}
 #endif
-				TRY1(false);
+				return false;
 			}
 
 			if (opsz16) {
@@ -5220,10 +5306,18 @@ static bool pmret(CPUI386 *cpu, bool opsz16, int off, bool isiret)
 			if (!isiret)
 				newsp += off;
 
+			/* writable data of the new level */
+			uword w2;
+			if ((newss & 0xfffc) == 0) THROW(EX_GP, 0);
+			TRY(read_desc(cpu, newss, NULL, &w2));
+			if (((w2 >> 9) & 0xd) != 0x9 || ((w2 >> 13) & 3) != rpl || (newss & 3) != rpl)
+				THROW(EX_GP, newss & 0xfffc);
+			if (!((w2 >> 15) & 1)) THROW(EX_SS, newss & 0xfffc);
+
 			if (isiret)
 				cpu->flags = newflags;
-			TRY1(set_seg(cpu, SEG_CS, newcs));
-			TRY1(set_seg(cpu, SEG_SS, newss));
+			TRY(set_seg(cpu, SEG_CS, newcs));
+			TRY(set_seg(cpu, SEG_SS, newss));
 			uword newsp_mask = cpu->seg[SEG_SS].flags & SEG_B_BIT ? 0xffffffff : 0xffff;
 			set_sp(newsp, newsp_mask);
 			cpu->next_ip = newip;
