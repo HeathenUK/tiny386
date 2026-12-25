@@ -802,41 +802,52 @@ static u8 IRAM_ATTR load8(CPUI386 *cpu, OptAddr *res)
 	return pload8(cpu, addr);
 }
 
+/* an access over a page's end, byte by byte: either page may be a device's, or outside RAM */
+static noinline u32 load_split(CPUI386 *cpu, OptAddr *res, int size)
+{
+	u32 val = 0;
+	int n = 0x1000 - (res->addr1 & 0xfff);
+	for (int i = 0; i < size; i++) {
+		OptAddr b = { ADDR_OK1, i < n ? res->addr1 + i : res->addr2 + i - n };
+		val |= (u32) load8(cpu, &b) << (8 * i);
+	}
+	return val;
+}
+
 static u16 IRAM_ATTR load16(CPUI386 *cpu, OptAddr *res)
 {
-	if (in_iomem(res->addr1) && cpu->cb.iomem_read16)
+	if (in_iomem(res->addr1) && cpu->cb.iomem_read16) {
+		if (res->res != ADDR_OK1)
+			return load_split(cpu, res, 2);
 		return cpu->cb.iomem_read16(cpu->cb.iomem, res->addr1);
+	}
 	if (unlikely(res->addr1 > cpu->phys_mem_last)) {
+		if (res->res != ADDR_OK1)
+			return load_split(cpu, res, 2);
 		return 0;
 	}
 	if (likely(res->res == ADDR_OK1))
 		return pload16(cpu, res->addr1);
 	else
-		return pload8(cpu, res->addr1) | (pload8(cpu, res->addr2) << 8);
+		return load_split(cpu, res, 2);
 }
 
 static u32 IRAM_ATTR load32(CPUI386 *cpu, OptAddr *res)
 {
-	if (in_iomem(res->addr1) && cpu->cb.iomem_read32)
+	if (in_iomem(res->addr1) && cpu->cb.iomem_read32) {
+		if (res->res != ADDR_OK1)
+			return load_split(cpu, res, 4);
 		return cpu->cb.iomem_read32(cpu->cb.iomem, res->addr1);
+	}
 	if (unlikely(res->addr1 > cpu->phys_mem_last)) {
+		if (res->res != ADDR_OK1)
+			return load_split(cpu, res, 4);
 		return 0;
 	}
-	if (likely(res->res == ADDR_OK1)) {
+	if (likely(res->res == ADDR_OK1))
 		return pload32(cpu, res->addr1);
-	} else {
-		switch(res->addr1 & 0xf) {
-		case 0xf:
-			return pload8(cpu, res->addr1) | (pload16(cpu, res->addr2) << 8) |
-				(pload8(cpu, res->addr2 + 2) << 24);
-		case 0xe:
-			return pload16(cpu, res->addr1) | (pload16(cpu, res->addr2) << 16);
-		case 0xd:
-			return pload8(cpu, res->addr1) | (pload16(cpu, res->addr1 + 1) << 8) |
-				(pload8(cpu, res->addr2) << 24);
-		}
-	}
-	assert(false);
+	else
+		return load_split(cpu, res, 4);
 }
 
 static void IRAM_ATTR store8(CPUI386 *cpu, OptAddr *res, u8 val)
@@ -852,52 +863,53 @@ static void IRAM_ATTR store8(CPUI386 *cpu, OptAddr *res, u8 val)
 	pstore8(cpu, addr, val);
 }
 
+static noinline void store_split(CPUI386 *cpu, OptAddr *res, u32 val, int size)
+{
+	int n = 0x1000 - (res->addr1 & 0xfff);
+	for (int i = 0; i < size; i++) {
+		OptAddr b = { ADDR_OK1, i < n ? res->addr1 + i : res->addr2 + i - n };
+		store8(cpu, &b, val >> (8 * i));
+	}
+}
+
 static void IRAM_ATTR store16(CPUI386 *cpu, OptAddr *res, u16 val)
 {
 	if (in_iomem(res->addr1) && cpu->cb.iomem_write16) {
-		cpu->cb.iomem_write16(cpu->cb.iomem, res->addr1, val);
+		if (res->res != ADDR_OK1)
+			store_split(cpu, res, val, 2);
+		else
+			cpu->cb.iomem_write16(cpu->cb.iomem, res->addr1, val);
 		return;
 	}
 	if (unlikely(res->addr1 > cpu->phys_mem_last)) {
+		if (res->res != ADDR_OK1)
+			store_split(cpu, res, val, 2);
 		return;
 	}
-	if (likely(res->res == ADDR_OK1)) {
+	if (likely(res->res == ADDR_OK1))
 		pstore16(cpu, res->addr1, val);
-	} else {
-		pstore8(cpu, res->addr1, val);
-		pstore8(cpu, res->addr2, val >> 8);
-	}
+	else
+		store_split(cpu, res, val, 2);
 }
 
 static void IRAM_ATTR store32(CPUI386 *cpu, OptAddr *res, u32 val)
 {
 	if (in_iomem(res->addr1) && cpu->cb.iomem_write32) {
-		cpu->cb.iomem_write32(cpu->cb.iomem, res->addr1, val);
+		if (res->res != ADDR_OK1)
+			store_split(cpu, res, val, 4);
+		else
+			cpu->cb.iomem_write32(cpu->cb.iomem, res->addr1, val);
 		return;
 	}
 	if (unlikely(res->addr1 > cpu->phys_mem_last)) {
+		if (res->res != ADDR_OK1)
+			store_split(cpu, res, val, 4);
 		return;
 	}
-	if (likely(res->res == ADDR_OK1)) {
+	if (likely(res->res == ADDR_OK1))
 		pstore32(cpu, res->addr1, val);
-	} else {
-		switch(res->addr1 & 0xf) {
-		case 0xf:
-			pstore8(cpu, res->addr1, val);
-			pstore16(cpu, res->addr2, val >> 8);
-			pstore8(cpu, res->addr2 + 2, val >> 24);
-			break;
-		case 0xe:
-			pstore16(cpu, res->addr1, val);
-			pstore16(cpu, res->addr2, val >> 16);
-			break;
-		case 0xd:
-			pstore8(cpu, res->addr1, val);
-			pstore16(cpu, res->addr1 + 1, val >> 8);
-			pstore8(cpu, res->addr2, val >> 24);
-			break;
-		}
-	}
+	else
+		store_split(cpu, res, val, 4);
 }
 
 #define LOADSTORE(BIT) \
