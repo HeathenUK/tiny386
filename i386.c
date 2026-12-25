@@ -4427,10 +4427,6 @@ static bool pmcall(CPUI386 *cpu, bool opsz16, uword addr, int sel, bool isjmp)
 	int s = (w2 >> 12) & 1;
 	int dpl = (w2 >> 13) & 0x3;
 	int p = (w2 >> 15) & 1;
-	if (!p) {
-//		dolog("pmcall: seg not present %04x\n", sel);
-		THROW(EX_NP, sel & ~0x3);
-	}
 
 	if (s) {
 		bool code = (w2 >> 8) & 0x8;
@@ -4446,6 +4442,7 @@ static bool pmcall(CPUI386 *cpu, bool opsz16, uword addr, int sel, bool isjmp)
 				THROW(EX_GP, sel & ~0x3);
 			sel = (sel & 0xfffc) | cpu->cpl;
 		}
+		if (!p) THROW(EX_NP, sel & ~0x3);
 
 		if (!isjmp) {
 			OptAddr meml1, meml2;
@@ -4482,28 +4479,19 @@ static bool pmcall(CPUI386 *cpu, bool opsz16, uword addr, int sel, bool isjmp)
 		int gt = (w2 >> 8) & 0xf;
 		int wc = w2 & 31;
 
+		// only gates that can be called and an available TSS (16-bit ones are not supported) come through
+		if (gt != 4 && gt != 5 && gt != 9 && gt != 12) THROW(EX_GP, sel & ~0x3);
 		if (dpl < cpu->cpl || dpl < (sel & 3))
 			THROW(EX_GP, sel & ~0x3);
+		if (!p) THROW(EX_NP, sel & ~0x3);
 
-		// only 32bit TSS is supported now
-		int tr_type = cpu->seg[SEG_TR].flags & 0xf;
-		if (tr_type == 9 || tr_type == 11) {
-			if (gt == 9) {
-				// 32 bit TSS avail segs
-				return task_switch(cpu, sel,
-						   isjmp ? TS_JMP : TS_CALL);
-			}
-
-			if (gt == 5) {
-				// task gates
-				return task_switch(cpu, newcs,
-						   isjmp ? TS_JMP : TS_CALL);
-			}
-		}
-
-		if (gt != 4 && gt != 12) {
-			fprintf(stderr, "gate type = %d\n", gt);
-			cpu_abort(cpu, -203);
+		if (gt == 5 || gt == 9) {
+			// only 32bit TSS is supported now
+			int tr_type = cpu->seg[SEG_TR].flags & 0xf;
+			if (tr_type != 9 && tr_type != 11)
+				THROW(EX_TS, cpu->seg[SEG_TR].sel & ~0x3);
+			return task_switch(cpu, gt == 5 ? newcs : sel,
+					   isjmp ? TS_JMP : TS_CALL);
 		}
 
 		// call gates
@@ -4518,10 +4506,12 @@ static bool pmcall(CPUI386 *cpu, bool opsz16, uword addr, int sel, bool isjmp)
 
 		int newdpl = (neww2 >> 13) & 0x3;
 		int newp = (neww2 >> 15) & 1;
-		if (!newp) THROW(EX_NP, newcs & ~0x3);
-		if (newdpl > cpu->cpl) THROW(EX_GP, newcs & ~0x3);
-
 		bool conforming = (neww2 >> 8) & 0x4;
+		// a jump does not change the level
+		if (newdpl > cpu->cpl || (isjmp && !conforming && newdpl != cpu->cpl))
+			THROW(EX_GP, newcs & ~0x3);
+		if (!newp) THROW(EX_NP, newcs & ~0x3);
+
 		bool gate16 = (gt == 4);
 		if (gate16) newip &= 0xffff;
 		if (!conforming && newdpl < cpu->cpl) {
