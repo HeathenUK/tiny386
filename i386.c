@@ -4671,14 +4671,14 @@ static bool pmcall(CPUI386 *cpu, bool opsz16, uword addr, int sel, bool isjmp)
 			OptAddr meml1, meml2;
 			uword sp = lreg32(4);
 			if (opsz16) {
-				TRY(translate(cpu, &meml1, 2, SEG_SS, (sp - 2) & sp_mask, 2, 0));
-				TRY(translate(cpu, &meml2, 2, SEG_SS, (sp - 4) & sp_mask, 2, 0));
+				TRY(translate(cpu, &meml1, 2, SEG_SS, (sp - 2) & sp_mask, 2, cpu->cpl));
+				TRY(translate(cpu, &meml2, 2, SEG_SS, (sp - 4) & sp_mask, 2, cpu->cpl));
 				set_sp(sp - 4, sp_mask);
 				saddr16(&meml1, cpu->seg[SEG_CS].sel);
 				saddr16(&meml2, cpu->next_ip);
 			} else {
-				TRY(translate(cpu, &meml1, 2, SEG_SS, (sp - 4) & sp_mask, 4, 0));
-				TRY(translate(cpu, &meml2, 2, SEG_SS, (sp - 8) & sp_mask, 4, 0));
+				TRY(translate(cpu, &meml1, 2, SEG_SS, (sp - 4) & sp_mask, 4, cpu->cpl));
+				TRY(translate(cpu, &meml2, 2, SEG_SS, (sp - 8) & sp_mask, 4, cpu->cpl));
 				set_sp(sp - 8, sp_mask);
 				saddr32(&meml1, cpu->seg[SEG_CS].sel);
 				saddr32(&meml2, cpu->next_ip);
@@ -4743,13 +4743,13 @@ static bool pmcall(CPUI386 *cpu, bool opsz16, uword addr, int sel, bool isjmp)
 			if (!gate16) {
 				for (int i = 0; i < wc; i++) {
 					OptAddr meml;
-					TRY(translate(cpu, &meml, 1, SEG_SS, (oldsp + 4 * i) & sp_mask, 4, 0));
+					TRY(translate(cpu, &meml, 1, SEG_SS, (oldsp + 4 * i) & sp_mask, 4, cpu->cpl));
 					params[i] = laddr32(&meml);
 				}
 			} else {
 				for (int i = 0; i < wc; i++) {
 					OptAddr meml;
-					TRY(translate(cpu, &meml, 1, SEG_SS, (oldsp + 2 * i) & sp_mask, 2, 0));
+					TRY(translate(cpu, &meml, 1, SEG_SS, (oldsp + 2 * i) & sp_mask, 2, cpu->cpl));
 					params[i] = laddr16(&meml);
 				}
 			}
@@ -4808,14 +4808,14 @@ static bool pmcall(CPUI386 *cpu, bool opsz16, uword addr, int sel, bool isjmp)
 			uword sp = lreg32(4);
 			uword sp_mask = cpu->seg[SEG_SS].flags & SEG_B_BIT ? 0xffffffff : 0xffff;
 			if (gate16) {
-				TRY(translate(cpu, &meml1, 2, SEG_SS, (sp - 2 * 1) & sp_mask, 2, 0));
-				TRY(translate(cpu, &meml2, 2, SEG_SS, (sp - 2 * 2) & sp_mask, 2, 0));
+				TRY(translate(cpu, &meml1, 2, SEG_SS, (sp - 2 * 1) & sp_mask, 2, cpu->cpl));
+				TRY(translate(cpu, &meml2, 2, SEG_SS, (sp - 2 * 2) & sp_mask, 2, cpu->cpl));
 				saddr16(&meml1, cpu->seg[SEG_CS].sel);
 				saddr16(&meml2, cpu->next_ip);
 				set_sp(sp - 2 * 2, sp_mask);
 			} else {
-				TRY(translate(cpu, &meml1, 2, SEG_SS, (sp - 4 * 1) & sp_mask, 4, 0));
-				TRY(translate(cpu, &meml2, 2, SEG_SS, (sp - 4 * 2) & sp_mask, 4, 0));
+				TRY(translate(cpu, &meml1, 2, SEG_SS, (sp - 4 * 1) & sp_mask, 4, cpu->cpl));
+				TRY(translate(cpu, &meml2, 2, SEG_SS, (sp - 4 * 2) & sp_mask, 4, cpu->cpl));
 				saddr32(&meml1, cpu->seg[SEG_CS].sel);
 				saddr32(&meml2, cpu->next_ip);
 				set_sp(sp - 4 * 2, sp_mask);
@@ -4984,11 +4984,11 @@ static bool IRAM_ATTR call_isr(CPUI386 *cpu, int no, bool pusherr, int ext)
 		uword sp = lreg32(4);
 		uword sp_mask = cpu->seg[SEG_SS].flags & SEG_B_BIT ? 0xffffffff : 0xffff;
 		if (gate16) {
-			TRY(translate(cpu, &meml1, 2, SEG_SS, (sp - 2 * 1) & sp_mask, 2, 0));
-			TRY(translate(cpu, &meml2, 2, SEG_SS, (sp - 2 * 2) & sp_mask, 2, 0));
-			TRY(translate(cpu, &meml3, 2, SEG_SS, (sp - 2 * 3) & sp_mask, 2, 0));
+			TRY(translate(cpu, &meml1, 2, SEG_SS, (sp - 2 * 1) & sp_mask, 2, cpu->cpl));
+			TRY(translate(cpu, &meml2, 2, SEG_SS, (sp - 2 * 2) & sp_mask, 2, cpu->cpl));
+			TRY(translate(cpu, &meml3, 2, SEG_SS, (sp - 2 * 3) & sp_mask, 2, cpu->cpl));
 			if (pusherr) {
-				TRY(translate(cpu, &meml4, 2, SEG_SS, (sp - 2 * 4) & sp_mask, 2, 0));
+				TRY(translate(cpu, &meml4, 2, SEG_SS, (sp - 2 * 4) & sp_mask, 2, cpu->cpl));
 			}
 
 			refresh_flags(cpu);
@@ -5004,11 +5004,11 @@ static bool IRAM_ATTR call_isr(CPUI386 *cpu, int no, bool pusherr, int ext)
 				set_sp(sp - 2 * 3, sp_mask);
 			}
 		} else {
-			TRY(translate(cpu, &meml1, 2, SEG_SS, (sp - 4 * 1) & sp_mask, 4, 0));
-			TRY(translate(cpu, &meml2, 2, SEG_SS, (sp - 4 * 2) & sp_mask, 4, 0));
-			TRY(translate(cpu, &meml3, 2, SEG_SS, (sp - 4 * 3) & sp_mask, 4, 0));
+			TRY(translate(cpu, &meml1, 2, SEG_SS, (sp - 4 * 1) & sp_mask, 4, cpu->cpl));
+			TRY(translate(cpu, &meml2, 2, SEG_SS, (sp - 4 * 2) & sp_mask, 4, cpu->cpl));
+			TRY(translate(cpu, &meml3, 2, SEG_SS, (sp - 4 * 3) & sp_mask, 4, cpu->cpl));
 			if (pusherr) {
-				TRY(translate(cpu, &meml4, 2, SEG_SS, (sp - 4 * 4) & sp_mask, 4, 0));
+				TRY(translate(cpu, &meml4, 2, SEG_SS, (sp - 4 * 4) & sp_mask, 4, cpu->cpl));
 			}
 
 			refresh_flags(cpu);
@@ -5256,19 +5256,19 @@ static bool pmret(CPUI386 *cpu, bool opsz16, int off, bool isiret)
 	int newcs;
 	uword newflags = 0; // make the compiler happy
 	if (opsz16) {
-		/* ip */ TRY(translate(cpu, &meml1, 1, SEG_SS, sp & sp_mask, 2, 0));
-		/* cs */ TRY(translate(cpu, &meml2, 1, SEG_SS, (sp + 2) & sp_mask, 2, 0));
+		/* ip */ TRY(translate(cpu, &meml1, 1, SEG_SS, sp & sp_mask, 2, cpu->cpl));
+		/* cs */ TRY(translate(cpu, &meml2, 1, SEG_SS, (sp + 2) & sp_mask, 2, cpu->cpl));
 		if (isiret) {
-			/* flags */ TRY(translate(cpu, &meml3, 1, SEG_SS, (sp + 4) & sp_mask, 2, 0));
+			/* flags */ TRY(translate(cpu, &meml3, 1, SEG_SS, (sp + 4) & sp_mask, 2, cpu->cpl));
 			newflags = (oldflags & 0xffff0000) | laddr16(&meml3);
 		}
 		newip = laddr16(&meml1);
 		newcs = laddr16(&meml2);
 	} else {
-		/* ip */ TRY(translate(cpu, &meml1, 1, SEG_SS, sp & sp_mask, 4, 0));
-		/* cs */ TRY(translate(cpu, &meml2, 1, SEG_SS, (sp + 4) & sp_mask, 4, 0));
+		/* ip */ TRY(translate(cpu, &meml1, 1, SEG_SS, sp & sp_mask, 4, cpu->cpl));
+		/* cs */ TRY(translate(cpu, &meml2, 1, SEG_SS, (sp + 4) & sp_mask, 4, cpu->cpl));
 		if (isiret) {
-			/* flags */ TRY(translate(cpu, &meml3, 1, SEG_SS, (sp + 8) & sp_mask, 4, 0));
+			/* flags */ TRY(translate(cpu, &meml3, 1, SEG_SS, (sp + 8) & sp_mask, 4, cpu->cpl));
 			newflags = laddr32(&meml3);
 		}
 		newip = laddr32(&meml1);
@@ -5288,12 +5288,12 @@ static bool pmret(CPUI386 *cpu, bool opsz16, int off, bool isiret)
 		// return to v8086: only at level 0 with a 32-bit operand, as VM comes from the old flags otherwise
 //		dolog("pmiret PVL %d => %d (vm) %04x:%08x\n", cpu->cpl, 3, newcs, newip);
 		OptAddr meml_vmes, meml_vmds, meml_vmfs, meml_vmgs;
-		TRY(translate(cpu, &meml4, 1, SEG_SS, (sp + 12) & sp_mask, 4, 0));
-		TRY(translate(cpu, &meml5, 1, SEG_SS, (sp + 16) & sp_mask, 4, 0));
-		TRY(translate(cpu, &meml_vmes, 1, SEG_SS, (sp + 20) & sp_mask, 4, 0));
-		TRY(translate(cpu, &meml_vmds, 1, SEG_SS, (sp + 24) & sp_mask, 4, 0));
-		TRY(translate(cpu, &meml_vmfs, 1, SEG_SS, (sp + 28) & sp_mask, 4, 0));
-		TRY(translate(cpu, &meml_vmgs, 1, SEG_SS, (sp + 32) & sp_mask, 4, 0));
+		TRY(translate(cpu, &meml4, 1, SEG_SS, (sp + 12) & sp_mask, 4, cpu->cpl));
+		TRY(translate(cpu, &meml5, 1, SEG_SS, (sp + 16) & sp_mask, 4, cpu->cpl));
+		TRY(translate(cpu, &meml_vmes, 1, SEG_SS, (sp + 20) & sp_mask, 4, cpu->cpl));
+		TRY(translate(cpu, &meml_vmds, 1, SEG_SS, (sp + 24) & sp_mask, 4, cpu->cpl));
+		TRY(translate(cpu, &meml_vmfs, 1, SEG_SS, (sp + 28) & sp_mask, 4, cpu->cpl));
+		TRY(translate(cpu, &meml_vmgs, 1, SEG_SS, (sp + 32) & sp_mask, 4, cpu->cpl));
 		cpu->flags = newflags;
 		TRY(set_seg(cpu, SEG_CS, newcs));
 		set_sp(sp + 12, sp_mask);
@@ -5339,13 +5339,13 @@ static bool pmret(CPUI386 *cpu, bool opsz16, int off, bool isiret)
 			uword newss;
 //			dolog("pmiret PVL %d => %d %04x:%08x\n", cpu->cpl, newcs & 3, newcs, newip);
 			if (opsz16) {
-				/* sp */ TRY(translate(cpu, &meml4, 1, SEG_SS, (sp + 4 + off) & sp_mask, 2, 0));
-				/* ss */ TRY(translate(cpu, &meml5, 1, SEG_SS, (sp + 6 + off) & sp_mask, 2, 0));
+				/* sp */ TRY(translate(cpu, &meml4, 1, SEG_SS, (sp + 4 + off) & sp_mask, 2, cpu->cpl));
+				/* ss */ TRY(translate(cpu, &meml5, 1, SEG_SS, (sp + 6 + off) & sp_mask, 2, cpu->cpl));
 				newsp = laddr16(&meml4);
 				newss = laddr16(&meml5);
 			} else {
-				/* sp */ TRY(translate(cpu, &meml4, 1, SEG_SS, (sp + 8 + off) & sp_mask, 4, 0));
-				/* ss */ TRY(translate(cpu, &meml5, 1, SEG_SS, (sp + 12 + off) & sp_mask, 4, 0));
+				/* sp */ TRY(translate(cpu, &meml4, 1, SEG_SS, (sp + 8 + off) & sp_mask, 4, cpu->cpl));
+				/* ss */ TRY(translate(cpu, &meml5, 1, SEG_SS, (sp + 12 + off) & sp_mask, 4, cpu->cpl));
 				newsp = laddr32(&meml4);
 				newss = laddr32(&meml5);
 			}
