@@ -93,7 +93,7 @@ index 8930616e..1ad6c482 100644
      // reset, so do that manually before invoking a hard reset.
      void *flash = (void*)BIOS_SRC_OFFSET;
 diff --git a/src/hw/floppy.c b/src/hw/floppy.c
-index 9e6647d4..1745c3a7 100644
+index 9e6647d4..d7c0e269 100644
 --- a/src/hw/floppy.c
 +++ b/src/hw/floppy.c
 @@ -143,6 +143,8 @@ addFloppy(int floppyid, int ftype)
@@ -148,7 +148,7 @@ index 9e6647d4..1745c3a7 100644
      return res;
  }
  
-@@ -686,6 +706,45 @@ floppy_process_op(struct disk_op_s *op)
+@@ -686,6 +706,54 @@ floppy_process_op(struct disk_op_s *op)
      if (!CONFIG_FLOPPY)
          return 0;
  
@@ -182,8 +182,17 @@ index 9e6647d4..1745c3a7 100644
 +                return DISK_RET_ETIMEOUT;
 +            return 0;
 +        }
-+        case CMD_VERIFY:
++        case CMD_VERIFY: {
++            // a read of no sectors: is there a disk in the drive?
++            u8 floppyid = GET_GLOBALFLAT(op->drive_fl->cntl_id);
++            outl(0x101, 0xf1f0);
++            outl(floppyid, 0xf1f4);
++            outl(op->chs, 0xf1f4);
++            outl(0, 0xf1f4);
++            if (inl(0xf1f0) != 0)
++                return DISK_RET_ETIMEOUT;
 +            return 0;
++        }
 +        case CMD_FORMAT:
 +            return 0;
 +        default:
