@@ -1258,7 +1258,8 @@ static bool load_seg(CPUI386 *cpu, int seg, int sel)
 		ok = ok && (!code || rw) && ((code && conforming) || (dpl >= cpu->cpl && dpl >= rpl));
 	if (!ok) THROW(EX_GP, sel & ~0x3);
 	if (!((w2 >> 15) & 1)) THROW(seg == SEG_SS ? EX_SS : EX_NP, sel & ~0x3);
-	TRY(set_accessed(cpu, sel, w2));
+	if (unlikely(!(w2 & 0x100))) // set in nearly every load
+		TRY(set_accessed(cpu, sel, w2));
 	return set_seg_desc(cpu, seg, sel, w1, w2 | 0x100);
 }
 
